@@ -22,6 +22,8 @@ public static class ModelServiceCollectionExtensions
         services.AddSingleton<ModelTelemetry>();
         services.AddSingleton<IModelCallRecorder, ModelCallRecorder>();
         services.AddHostedService<ModelTelemetrySampler>();
+        services.AddSingleton<ModelRunTracker>();
+        services.AddHostedService<ModelRuntimeHeartbeat>();
 
         // RemoveAllResilienceHandlers is flagged experimental but is the only way to opt one client out of ConfigureHttpClientDefaults.
 #pragma warning disable EXTEXP0001

@@ -67,7 +67,8 @@ public sealed class CategoryClassifier(
             .Where(sp => sp.IsActive && sp.CanonicalProductId != null)
             .Select(sp => new { sp.Id, Canonical = sp.CanonicalProductId!.Value }).ToListAsync(ct);
         var canonicalOf = listings.ToDictionary(l => l.Id, l => l.Canonical);
-        var products = await db.Products.ToDictionaryAsync(p => p.Id, ct);
+        var products = (await db.Products.AsNoTracking()
+            .Select(p => new ProductFacts(p.Id, p.CategoryId, p.Category)).ToListAsync(ct)).ToDictionary(p => p.Id);
 
         // Never learn from the classifier's own decisions.
         var selfLabelled = (await db.CategorySuggestions.AsNoTracking()
@@ -96,15 +97,19 @@ public sealed class CategoryClassifier(
         // Vote per target canonical (parallel: targets x labelled dot products).
         var targets = targetListings.ToList();
         var votes = new List<(Guid Category, double Weight)>[targets.Count];
-        Parallel.For(0, targets.Count, new ParallelOptions { CancellationToken = ct }, i =>
+        await BoundedParallel.ForAsync(0, targets.Count, opts.Compute.EffectiveParallelism, i =>
         {
             var all = new List<(Guid, double)>();
             foreach (var vector in targets[i].Value)
                 all.AddRange(Nearest(vector, labelled, o.K, o.MinNeighbourCosine));
             votes[i] = all;
-        });
+        }, ct);
 
-        var existing = await db.CategorySuggestions.ToDictionaryAsync(s => s.ProductId, ct);
+        // Tracked suggestions only for the target products (the only ones this run reads or changes).
+        var existing = new Dictionary<Guid, CategorySuggestion>();
+        foreach (var chunk in targets.Select(t => t.Key).Chunk(ChunkSize))
+            foreach (var s in await db.CategorySuggestions.Where(s => chunk.Contains(s.ProductId)).ToListAsync(ct))
+                existing[s.ProductId] = s;
         var strings = await db.CategoryStringDecisions.ToDictionaryAsync(s => s.RawString, ct);
         int auto = 0, would = 0, review = 0, none = 0, stringsDecided = 0, stringsMixed = 0;
 
@@ -156,17 +161,22 @@ public sealed class CategoryClassifier(
             if (known is null) db.CategoryStringDecisions.Add(row);
         }
 
+        // Tracked product entities only for the ones a cached string will move.
+        var tracked = new Dictionary<Guid, Product>();
+        foreach (var chunk in decidedByString.Keys.Select(i => targets[i].Key).Chunk(ChunkSize))
+            foreach (var p in await db.Products.Where(p => chunk.Contains(p.Id)).ToListAsync(ct))
+                tracked[p.Id] = p;
+
         // 2) Per-product decisions for everything not settled by a cached string.
         for (var i = 0; i < targets.Count; i++)
         {
             var canonical = targets[i].Key;
-            var product = products[canonical];
             existing.TryGetValue(canonical, out var row);
             if (row is { Status: CategorySuggestionStatus.Rejected or CategorySuggestionStatus.Applied }) continue;
 
             if (decidedByString.TryGetValue(i, out var byStr))
             {
-                Upsert(product, row, byStr.Category, null, byStr.Confidence, byStr.Neighbours, "string-cache", apply: true, identity);
+                Upsert(canonical, tracked[canonical], row, byStr.Category, null, byStr.Confidence, byStr.Neighbours, "string-cache", apply: true, identity);
                 auto++;
                 continue;
             }
@@ -178,7 +188,7 @@ public sealed class CategoryClassifier(
                 none++;
                 continue;
             }
-            Upsert(product, row, vote.CategoryId, vote.RunnerUp, vote.Confidence, vote.Neighbours, "embedding-knn", apply: false, identity);
+            Upsert(canonical, null, row, vote.CategoryId, vote.RunnerUp, vote.Confidence, vote.Neighbours, "embedding-knn", apply: false, identity);
             if (vote.Confidence >= o.AutoAssignConfidence) would++;
             else review++;
         }
@@ -186,12 +196,12 @@ public sealed class CategoryClassifier(
         await db.SaveChangesAsync(ct);
         return new(null, targets.Count, auto, would, review, none, stringsDecided, stringsMixed);
 
-        void Upsert(Product product, CategorySuggestion? row, Guid category, Guid? runnerUp, double confidence,
+        void Upsert(Guid productId, Product? product, CategorySuggestion? row, Guid category, Guid? runnerUp, double confidence,
             int neighbours, string method, bool apply, ModelInfo id)
         {
             if (row is null)
             {
-                row = new CategorySuggestion { Id = Guid.NewGuid(), ProductId = product.Id, CreatedAt = Now };
+                row = new CategorySuggestion { Id = Guid.NewGuid(), ProductId = productId, CreatedAt = Now };
                 db.CategorySuggestions.Add(row);
             }
             row.SuggestedCategoryId = category;
@@ -203,7 +213,7 @@ public sealed class CategoryClassifier(
             row.ModelDigest = id.ModelDigest;
             if (apply)
             {
-                row.PreviousCategoryId = product.CategoryId;
+                row.PreviousCategoryId = product!.CategoryId;
                 product.CategoryId = category;
                 row.Status = CategorySuggestionStatus.Applied;
                 row.DecidedAt = Now;
@@ -211,6 +221,11 @@ public sealed class CategoryClassifier(
             else row.Status = CategorySuggestionStatus.Suggested;
         }
     }
+
+    private const int ChunkSize = 500;
+
+    /// <summary>The product columns the classifier reads (no tracked entities for the whole table).</summary>
+    private sealed record ProductFacts(Guid Id, Guid? CategoryId, string? Category);
 
     /// <summary>Top-k labelled neighbours of a vector as (category, cosine) votes, ignoring weak ones.</summary>
     public static List<(Guid Category, double Weight)> Nearest(
@@ -222,8 +237,9 @@ public sealed class CategoryClassifier(
             var cos = IndexSnapshot.Dot(vector, v);
             if (cos < minCosine) continue;
             if (best.Count == k && cos <= best[^1].Weight) continue;
-            var at = best.FindIndex(n => n.Weight < cos);
-            best.Insert(at < 0 ? best.Count : at, (category, cos));
+            var at = best.Count;
+            while (at > 0 && best[at - 1].Weight < cos) at--;
+            best.Insert(at, (category, cos));
             if (best.Count > k) best.RemoveAt(best.Count - 1);
         }
         return best;
@@ -331,7 +347,7 @@ public sealed class CategoryClassifier(
 /// <summary>Nightly, after matching: propose categories for uncategorised products. Skipped while off or degraded.</summary>
 [DisallowConcurrentExecution]
 public sealed class CategoryClassifierJob(
-    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ILogger<CategoryClassifierJob> logger) : IJob
+    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ModelRunTracker tracker, ILogger<CategoryClassifierJob> logger) : IJob
 {
     private const string JobName = "category-classifier";
 
@@ -340,7 +356,9 @@ public sealed class CategoryClassifierJob(
         if (!options.Value.Enabled) return;
         using var activity = telemetry.StartRunActivity(JobName);
         telemetry.RunsStarted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
+        tracker.Started(JobName);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        Exception? error = null;
         try
         {
             using var scope = scopes.CreateScope();
@@ -355,13 +373,15 @@ public sealed class CategoryClassifierJob(
             if (r.NoSuggestion > 0) telemetry.CategoriesDecided.Add(r.NoSuggestion, new KeyValuePair<string, object?>("outcome", "none"));
             telemetry.RunsCompleted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex;
             telemetry.RunsFailed.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
             throw;
         }
         finally
         {
+            tracker.Finished(JobName, sw.Elapsed, error);
             telemetry.RunDurationMs.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("job.name", JobName));
         }
     }

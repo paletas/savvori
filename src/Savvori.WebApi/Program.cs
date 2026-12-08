@@ -168,6 +168,8 @@ builder.Services.AddQuartzHostedService(q => q.WaitForJobsToComplete = true);
 
 var app = builder.Build();
 
+app.UseMiddleware<Savvori.WebApi.Diagnostics.SlowRequestLoggingMiddleware>();
+
 app.MapDefaultEndpoints();
 
 using (var scope = app.Services.CreateScope())
