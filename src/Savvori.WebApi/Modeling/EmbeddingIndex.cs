@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -63,8 +64,9 @@ public sealed class IndexSnapshot(IReadOnlyList<IndexEntry> entries, ModelInfo? 
             if (cos < minCosine) continue;
             if (best.Count == k && cos <= best[^1].Cosine) continue;
 
-            var at = best.FindIndex(n => n.Cosine < cos);
-            best.Insert(at < 0 ? best.Count : at, new Neighbor(j, cos));
+            var at = best.Count;
+            while (at > 0 && best[at - 1].Cosine < cos) at--;
+            best.Insert(at, new Neighbor(j, cos));
             if (best.Count > k) best.RemoveAt(best.Count - 1);
         }
         return best;
@@ -89,7 +91,7 @@ public sealed class IndexSnapshot(IReadOnlyList<IndexEntry> entries, ModelInfo? 
 /// are ever served: the identity of the most recently embedded vector wins, and vectors from any other identity
 /// are excluded until they are recomputed. No vector database; nothing here calls the model.
 /// </summary>
-public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOptions> options)
+public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOptions> options, ILogger<EmbeddingIndex> logger)
 {
     private sealed record Row(Guid Id, Guid ChainId, byte[] Vector, string Model, string Digest, int Dim, DateTime EmbeddedAt);
 
@@ -118,8 +120,11 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
                        select new { e, sp.StoreChainId };
 
             // Rows can disappear (product deactivated/deleted) and an incremental read cannot see that: rebuild.
+            var started = Stopwatch.GetTimestamp();
             var dbCount = await live.CountAsync(ct);
             if (dbCount < _seen.Count) Reset();
+            var full = _watermark == DateTime.MinValue;
+            var rowsRead = 0;
 
             // Rows changed since the last refresh. The newest one defines the identity; the rows themselves are read in
             // small pages so a full rebuild never holds the raw bytes, the floats and the normalised copy of the whole
@@ -139,13 +144,17 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
                     _dimension = newest.Dimension;
                 }
 
+                // The changed ids are read once, then the rows by id chunk: Skip/Take paging re-read the table per page.
                 const int pageSize = 500;
-                for (var skip = 0; ; skip += pageSize)
+                var ids = await changed.Select(x => x.e.StoreProductId).OrderBy(id => id).ToListAsync(ct);
+                for (var offset = 0; offset < ids.Count; offset += pageSize)
                 {
-                    var page = await changed.OrderBy(x => x.e.StoreProductId).Skip(skip).Take(pageSize)
+                    var chunk = ids.GetRange(offset, Math.Min(pageSize, ids.Count - offset));
+                    var page = await live.Where(x => chunk.Contains(x.e.StoreProductId))
                         .Select(x => new Row(x.e.StoreProductId, x.StoreChainId, x.e.Vector, x.e.ModelName,
                             x.e.ModelDigest, x.e.Dimension, x.e.EmbeddedAt))
                         .ToListAsync(ct);
+                    rowsRead += page.Count;
                     foreach (var row in page)
                     {
                         _seen.Add(row.Id);
@@ -156,7 +165,6 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
                         if (VectorCodec.Normalize(VectorCodec.FromBytes(row.Vector)) is { } unit)
                             _entries[row.Id] = (new IndexEntry(row.Id, row.ChainId, unit), rowIdentity, row.Dim);
                     }
-                    if (page.Count < pageSize) break;
                 }
 
                 // A newer identity may have taken over: drop everything from any other model.
@@ -168,6 +176,8 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
             Current = _entries.Count == 0
                 ? IndexSnapshot.Empty
                 : new IndexSnapshot(_entries.Values.Select(v => v.Entry).ToList(), _identity, _dimension);
+            logger.LogInformation("Embedding index refreshed ({Mode}): {Read} rows read, {Entries} entries, {DurationMs} ms",
+                full ? "full" : "incremental", rowsRead, _entries.Count, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             return Current;
         }
         finally

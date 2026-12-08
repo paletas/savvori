@@ -222,8 +222,9 @@ public sealed class CategoryClassifier(
             var cos = IndexSnapshot.Dot(vector, v);
             if (cos < minCosine) continue;
             if (best.Count == k && cos <= best[^1].Weight) continue;
-            var at = best.FindIndex(n => n.Weight < cos);
-            best.Insert(at < 0 ? best.Count : at, (category, cos));
+            var at = best.Count;
+            while (at > 0 && best[at - 1].Weight < cos) at--;
+            best.Insert(at, (category, cos));
             if (best.Count > k) best.RemoveAt(best.Count - 1);
         }
         return best;
