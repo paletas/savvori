@@ -347,7 +347,7 @@ public sealed class CategoryClassifier(
 /// <summary>Nightly, after matching: propose categories for uncategorised products. Skipped while off or degraded.</summary>
 [DisallowConcurrentExecution]
 public sealed class CategoryClassifierJob(
-    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ILogger<CategoryClassifierJob> logger) : IJob
+    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ModelRunTracker tracker, ILogger<CategoryClassifierJob> logger) : IJob
 {
     private const string JobName = "category-classifier";
 
@@ -356,7 +356,9 @@ public sealed class CategoryClassifierJob(
         if (!options.Value.Enabled) return;
         using var activity = telemetry.StartRunActivity(JobName);
         telemetry.RunsStarted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
+        tracker.Started(JobName);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        Exception? error = null;
         try
         {
             using var scope = scopes.CreateScope();
@@ -371,13 +373,15 @@ public sealed class CategoryClassifierJob(
             if (r.NoSuggestion > 0) telemetry.CategoriesDecided.Add(r.NoSuggestion, new KeyValuePair<string, object?>("outcome", "none"));
             telemetry.RunsCompleted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex;
             telemetry.RunsFailed.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
             throw;
         }
         finally
         {
+            tracker.Finished(JobName, sw.Elapsed, error);
             telemetry.RunDurationMs.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("job.name", JobName));
         }
     }

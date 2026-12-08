@@ -140,7 +140,7 @@ public sealed class CandidateGenerator(
 /// <summary>Nightly: regenerate match proposals from stored embeddings. Skipped while the feature flag is off.</summary>
 [DisallowConcurrentExecution]
 public sealed class CandidateGenerationJob(
-    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ILogger<CandidateGenerationJob> logger) : IJob
+    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ModelRunTracker tracker, ILogger<CandidateGenerationJob> logger) : IJob
 {
     private const string JobName = "candidate-generation";
 
@@ -149,7 +149,9 @@ public sealed class CandidateGenerationJob(
         if (!options.Value.Enabled) return;
         using var activity = telemetry.StartRunActivity(JobName);
         telemetry.RunsStarted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
+        tracker.Started(JobName);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        Exception? error = null;
         try
         {
             using var scope = scopes.CreateScope();
@@ -163,13 +165,15 @@ public sealed class CandidateGenerationJob(
             if (r.Removed > 0) telemetry.CandidatesChanged.Add(r.Removed, new KeyValuePair<string, object?>("change", "removed"));
             telemetry.RunsCompleted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex;
             telemetry.RunsFailed.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
             throw;
         }
         finally
         {
+            tracker.Finished(JobName, sw.Elapsed, error);
             telemetry.RunDurationMs.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("job.name", JobName));
         }
     }

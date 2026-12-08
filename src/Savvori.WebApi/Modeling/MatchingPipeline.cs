@@ -159,7 +159,7 @@ public sealed class JudgeJobHandler(
 /// <summary>Nightly, after candidate generation: run the matching tiers. Skipped while the flag is off or in degraded mode.</summary>
 [DisallowConcurrentExecution]
 public sealed class MatchingJob(
-    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ILogger<MatchingJob> logger) : IJob
+    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ModelRunTracker tracker, ILogger<MatchingJob> logger) : IJob
 {
     private const string JobName = "matching";
 
@@ -168,7 +168,9 @@ public sealed class MatchingJob(
         if (!options.Value.Enabled) return;
         using var activity = telemetry.StartRunActivity(JobName);
         telemetry.RunsStarted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
+        tracker.Started(JobName);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        Exception? error = null;
         try
         {
             using var scope = scopes.CreateScope();
@@ -183,13 +185,15 @@ public sealed class MatchingJob(
             if (r.Left > 0) telemetry.MatchesDecided.Add(r.Left, new KeyValuePair<string, object?>("outcome", "left"));
             telemetry.RunsCompleted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex;
             telemetry.RunsFailed.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
             throw;
         }
         finally
         {
+            tracker.Finished(JobName, sw.Elapsed, error);
             telemetry.RunDurationMs.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("job.name", JobName));
         }
     }
