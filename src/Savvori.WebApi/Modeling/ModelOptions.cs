@@ -28,6 +28,7 @@ public sealed class ModelOptions
     public QueueOptions Queue { get; set; } = new();
     public ScanOptions Scan { get; set; } = new();
     public CandidateOptions Candidates { get; set; } = new();
+    public ComputeOptions Compute { get; set; } = new();
     public MatchingOptions Matching { get; set; } = new();
     public CategoryOptions Categories { get; set; } = new();
     public AliasOptions Aliases { get; set; } = new();
@@ -110,5 +111,17 @@ public sealed class ModelOptions
         public int TopK { get; set; } = 8;
         /// <summary>Relative size difference allowed when both sizes are known.</summary>
         public double SizeTolerance { get; set; } = 0.02;
+    }
+
+    public sealed class ComputeOptions
+    {
+        /// <summary>Dedicated threads for the CPU-heavy cosine loops; 0 = half the CPUs, at least 1.</summary>
+        public int MaxParallelism { get; set; }
+        /// <summary>Rows whose neighbours are searched before they are filtered and released (candidate generation).</summary>
+        public int BlockSize { get; set; } = 512;
+        /// <summary>Rows written per chunk when candidates are saved.</summary>
+        public int SaveBatchSize { get; set; } = 500;
+        /// <summary>The thread count actually used: <see cref="MaxParallelism"/>, or half the CPUs (at least 1) when 0.</summary>
+        public int EffectiveParallelism => MaxParallelism > 0 ? MaxParallelism : Math.Max(1, Environment.ProcessorCount / 2);
     }
 }

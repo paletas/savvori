@@ -163,7 +163,7 @@ public sealed class TranslateJobHandler(
 /// <summary>Hourly: queue alias jobs for new/changed products. Skipped entirely while the feature flag is off.</summary>
 [DisallowConcurrentExecution]
 public sealed class AliasScanJob(
-    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ILogger<AliasScanJob> logger) : IJob
+    IOptions<ModelOptions> options, IServiceScopeFactory scopes, ModelTelemetry telemetry, ModelRunTracker tracker, ILogger<AliasScanJob> logger) : IJob
 {
     private const string JobName = "alias-scan";
 
@@ -172,7 +172,9 @@ public sealed class AliasScanJob(
         if (!options.Value.Enabled) return;
         using var activity = telemetry.StartRunActivity(JobName);
         telemetry.RunsStarted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
+        tracker.Started(JobName);
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        Exception? error = null;
         try
         {
             using var scope = scopes.CreateScope();
@@ -182,13 +184,15 @@ public sealed class AliasScanJob(
                 products, todo, enqueued);
             telemetry.RunsCompleted.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex;
             telemetry.RunsFailed.Add(1, new KeyValuePair<string, object?>("job.name", JobName));
             throw;
         }
         finally
         {
+            tracker.Finished(JobName, sw.Elapsed, error);
             telemetry.RunDurationMs.Record(sw.Elapsed.TotalMilliseconds, new KeyValuePair<string, object?>("job.name", JobName));
         }
     }
