@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -102,7 +103,80 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
     private int _dimension;
     private DateTime _watermark = DateTime.MinValue;
 
+    private int _users;
+
     public IndexSnapshot Current { get; private set; } = IndexSnapshot.Empty;
+
+    /// <summary>
+    /// Registers a run that uses the index. When the last lease is disposed the index is dropped and the memory is
+    /// handed back; the next <see cref="RefreshAsync"/> rebuilds it. Dispose never throws.
+    /// </summary>
+    public IAsyncDisposable Acquire()
+    {
+        Interlocked.Increment(ref _users);
+        return new Lease(this);
+    }
+
+    private sealed class Lease(EmbeddingIndex owner) : IAsyncDisposable
+    {
+        private int _disposed;
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) await owner.ReleaseAsync();
+        }
+    }
+
+    private async ValueTask ReleaseAsync()
+    {
+        var left = Interlocked.Decrement(ref _users);
+        if (left > 0)
+        {
+            logger.LogInformation("Embedding index kept: {Users} other run(s) still using it", left);
+            return;
+        }
+
+        try
+        {
+            // Let the finished job's stack unwind first, so it cannot keep the vectors alive through the collection.
+            await Task.Yield();
+            await _gate.WaitAsync(CancellationToken.None);
+            try
+            {
+                if (Volatile.Read(ref _users) != 0) return;
+
+                var wasEmpty = _entries.Count == 0 && _seen.Count == 0;
+                var entries = _entries.Count;
+                var workingBefore = Environment.WorkingSet;
+                var heapBefore = GC.GetTotalMemory(false);
+                var started = Stopwatch.GetTimestamp();
+
+                // Before anything that can throw: the index must not stay referenced.
+                Current = IndexSnapshot.Empty;
+                Reset();
+                if (wasEmpty) return;
+
+                _entries.TrimExcess();
+                _seen.TrimExcess();
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+
+                logger.LogInformation(
+                    "Embedding index released: {Entries} entries, working set {BeforeMb} -> {AfterMb} MB, heap {HeapBeforeMb} -> {HeapAfterMb} MB, compaction {DurationMs} ms",
+                    entries, workingBefore / 1_000_000, Environment.WorkingSet / 1_000_000,
+                    heapBefore / 1_000_000, GC.GetTotalMemory(false) / 1_000_000,
+                    (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Embedding index release failed");
+        }
+    }
 
     /// <summary>Brings the index up to date with the database and returns the fresh snapshot.</summary>
     public async Task<IndexSnapshot> RefreshAsync(CancellationToken ct = default)
@@ -136,7 +210,6 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
 
             if (newest is not null)
             {
-                _watermark = newest.EmbeddedAt;
                 var identity = new ModelInfo(newest.ModelName, newest.ModelDigest);
                 if (_identity != identity || _dimension != newest.Dimension)
                 {
@@ -171,6 +244,9 @@ public sealed class EmbeddingIndex(IServiceScopeFactory scopes, IOptions<ModelOp
                 foreach (var stale in _entries.Where(kv => kv.Value.Identity != _identity || kv.Value.Dim != _dimension)
                              .Select(kv => kv.Key).ToList())
                     _entries.Remove(stale);
+
+                // Only now: an interrupted load leaves the watermark behind, so the next refresh reads everything again.
+                _watermark = newest.EmbeddedAt;
             }
 
             Current = _entries.Count == 0
