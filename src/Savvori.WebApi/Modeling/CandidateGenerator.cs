@@ -22,6 +22,12 @@ public sealed class CandidateGenerator(
 {
     public async Task<CandidateRunResult> GenerateAsync(CancellationToken ct = default)
     {
+        await using var lease = index.Acquire();
+        return await GenerateCoreAsync(ct);
+    }
+
+    private async Task<CandidateRunResult> GenerateCoreAsync(CancellationToken ct)
+    {
         var opts = options.Value.Candidates;
         var snapshot = await index.RefreshAsync(ct);
         // Nothing embedded (yet, or the index could not be built): leave existing proposals alone rather than wipe them.

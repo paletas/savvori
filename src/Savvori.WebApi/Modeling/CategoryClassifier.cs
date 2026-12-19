@@ -52,6 +52,12 @@ public sealed class CategoryClassifier(
 
     public async Task<ClassifierRunResult> RunAsync(CancellationToken ct = default)
     {
+        await using var lease = index.Acquire();
+        return await RunCoreAsync(ct);
+    }
+
+    private async Task<ClassifierRunResult> RunCoreAsync(CancellationToken ct)
+    {
         var opts = options.Value;
         var o = opts.Categories;
         ClassifierRunResult Skipped(string why) => new(why, 0, 0, 0, 0, 0, 0, 0);
