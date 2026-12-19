@@ -83,7 +83,7 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
-          no-cache: ${{ inputs.no_cache }}
+          no-cache: ${{ inputs.no_cache == true || inputs.no_cache == 'true' }}
 
 
   # Gate for every PR and push: build both production images, start the API and the web app together (empty
