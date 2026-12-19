@@ -4,7 +4,13 @@ on:
   pull_request:
   push:
     branches: [develop, main]
-  workflow_dispatch:   # run manually against any branch to publish a branch-tagged image
+  workflow_dispatch:
+    inputs:
+      no_cache:
+        description: Disable Docker layer cache
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -50,11 +56,13 @@ jobs:
           image="ghcr.io/${REPO,,}-${{ matrix.name }}"
           short="${GITHUB_SHA::7}"
           ref="${GITHUB_REF_NAME}"
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$ref" == "main" ]]; then
+            tags="$image:latest,$image:sha-$short"
+          elif [[ "$ref" == "develop" ]]; then
+            tags="$image:beta,$image:beta-$short"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
             slug=$(echo "$ref" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')
             tags="$image:branch-$slug,$image:branch-$slug-$short"
-          elif [[ "$ref" == "main" ]]; then
-            tags="$image:latest,$image:sha-$short"
           else
             tags="$image:beta,$image:beta-$short"
           fi
@@ -75,6 +83,7 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          no-cache: ${{ inputs.no_cache == true || inputs.no_cache == 'true' }}
 
 
   # Gate for every PR and push: build both production images, start the API and the web app together (empty
