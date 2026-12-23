@@ -37,6 +37,10 @@ updates:
       time: "06:00"
       timezone: Europe/Lisbon
     open-pull-requests-limit: 5
+    groups:
+      dotnet-sdk-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: docker
     directory: "/"
@@ -47,6 +51,10 @@ updates:
       time: "06:00"
       timezone: Europe/Lisbon
     open-pull-requests-limit: 5
+    groups:
+      docker-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
 
   - package-ecosystem: github-actions
     directory: "/"
@@ -58,5 +66,6 @@ updates:
       timezone: Europe/Lisbon
     open-pull-requests-limit: 5
     groups:
-      actions:
+      github-actions-minor-patch:
         patterns: ["*"]
+        update-types: [minor, patch]
