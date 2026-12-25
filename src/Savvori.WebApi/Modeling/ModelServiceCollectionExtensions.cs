@@ -80,7 +80,8 @@ public static class ModelServiceCollectionExtensions
                     sp.GetRequiredService<ModelCooldown>(),
                     sp.GetRequiredService<FallbackPacer>(),
                     options,
-                    sp.GetRequiredService<TimeProvider>()),
+                    sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<FallbackProductTranslator>>()),
                 sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway));
         });
 

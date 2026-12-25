@@ -1,6 +1,7 @@
 using Savvori.Shared;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Savvori.WebApi.Modeling;
 
@@ -95,6 +96,50 @@ public sealed class GatewayClientTests
         var info = await rig.Embedder().GetModelInfoAsync(Ct);
         Assert.Equal(new ModelInfo("bge-m3", "freellmapi:bge-m3"), info);
         Assert.Empty(rig.Handler.Requests);
+    }
+
+    /// <summary>The translator's answer schema as sent; a change here is a change to what every provider must accept.</summary>
+    private const string TranslatorSchema =
+        """{"type":"object","properties":{"products":{"type":"array","items":{"type":"object","properties":{"index":{"type":"integer"},"pt":{"type":"array","items":{"type":"string"}},"en":{"type":"array","items":{"type":"string"}},"es":{"type":"array","items":{"type":"string"}},"fr":{"type":"array","items":{"type":"string"}}},"required":["index","pt","en","es","fr"],"additionalProperties":false}}},"required":["products"],"additionalProperties":false}""";
+
+    [Fact]
+    public async Task Translate_SendsASchemaThatPassesStrictMode()
+    {
+        var rig = new Rig(_ => StubHttpHandler.Json(Chat("""{"products":[{"index":0,"pt":[],"en":[],"es":[],"fr":[]}]}""")));
+
+        await rig.Translator().TranslateAsync([new("Arroz Agulha", "Cigala", null)], Ct);
+
+        using var body = JsonDocument.Parse(Assert.Single(rig.Handler.Requests).Body);
+        var format = body.RootElement.GetProperty("response_format").GetProperty("json_schema");
+        Assert.True(format.GetProperty("strict").GetBoolean());
+        var schema = format.GetProperty("schema");
+        Assert.Equal(TranslatorSchema, schema.GetRawText());
+        Assert.Equal("object", schema.GetProperty("type").GetString());
+        AssertStrict(schema);
+    }
+
+    private static void AssertStrict(JsonElement node)
+    {
+        string[] allowed = ["type", "properties", "items", "required", "additionalProperties"];
+        Assert.All(node.EnumerateObject(), p => Assert.Contains(p.Name, allowed));
+        if (node.GetProperty("type").GetString() == "object")
+        {
+            Assert.False(node.GetProperty("additionalProperties").GetBoolean());
+            var names = node.GetProperty("properties").EnumerateObject().Select(p => p.Name);
+            Assert.Equal(names, node.GetProperty("required").EnumerateArray().Select(r => r.GetString()!));
+            foreach (var property in node.GetProperty("properties").EnumerateObject()) AssertStrict(property.Value);
+        }
+        if (node.TryGetProperty("items", out var items)) AssertStrict(items);
+    }
+
+    /// <summary>A changed hash or prompt version would queue the whole catalog for translation again.</summary>
+    [Theory]
+    [InlineData("Arroz Agulha", "Cigala", "Arroz", "f9aabf6285e90db07e50dda661142b5cc4bc11c39c79d0528cebe4c56f8cffba")]
+    [InlineData("Leite Meio Gordo", "Mimosa", null, "9583c197dfda79743a1e4091717ef6e13725c8c22b4589e9d4eb5747ddd689fb")]
+    public void AliasInputHash_IsUnchanged(string name, string brand, string? category, string hash)
+    {
+        Assert.Equal(2, AliasInputs.PromptVersion);
+        Assert.Equal(hash, AliasInputs.Hash(name, brand, category));
     }
 
     [Fact]

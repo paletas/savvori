@@ -46,11 +46,13 @@ public static class ProductTranslation
                     {
                         type = "object",
                         properties = new { index = new { type = "integer" }, pt = list, en = list, es = list, fr = list },
-                        required = new[] { "index", "pt", "en", "es", "fr" }
+                        required = new[] { "index", "pt", "en", "es", "fr" },
+                        additionalProperties = false
                     }
                 }
             },
-            required = new[] { "products" }
+            required = new[] { "products" },
+            additionalProperties = false
         };
     }
 

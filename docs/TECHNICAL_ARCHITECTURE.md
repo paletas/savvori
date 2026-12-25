@@ -144,6 +144,10 @@ Cloudflare's free allowance is a daily neuron cap that resets at 00:00 UTC. The 
 
 Resume after a throttle: the drain job hands the translator a group of jobs that takes several calls, and each answered call is stored at once. A job whose product already has a model row with the job's input hash in every language a person has not written is completed without a call, so a group stopped part-way by a throttle, or by a crash between storing and completing, sends only the products still missing. The primary cools down until 00:02 UTC after a Quota throttle and only for the `Retry-After` (never past 00:02 UTC) after a long rate limit; a fallback whose day is used up also waits until 00:02 UTC.
 
+Fallback failure: a failing fallback defers the job, so it costs no attempt, no dead letter and no breaker failure. A rejected request (a 4xx other than 429) or an unusable answer turns the fallback off until 00:02 UTC and jobs wait for the primary; an unavailable fallback (timeout, 5xx, 404) turns it off for 10 minutes. Errors from the primary are handled as without a fallback.
+
+Strict schema: every object in the translator's answer schema has `additionalProperties: false` and requires every property; the schema is not part of the alias input hash, so changing it re-translates nothing.
+
 ### 7. Location Services
 - `ILocationService` / `GeoApiLocationService`
 - Integrates with [geoapi.pt](https://geo.iotech.pt) (free, no auth): `GET https://geo.iotech.pt/cp/{postalCode}?json=1`
