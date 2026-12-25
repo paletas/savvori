@@ -208,6 +208,8 @@ public sealed class TranslateResumeTests
         h.Options.Aliases.FallbackMaxRequestsPerMinute = 1;
         h.Options.Aliases.FallbackMaxRequestsPerDay = 15;
         for (var i = 0; i < 400; i++) h.AddListed(h.ChainA, $"Produto {i:000}");
+        h.Options.Aliases.MaxJobsPerScan = 1000;
+        h.Options.Aliases.MaxJobsPerDay = 1000;
         await h.ScanAsyncAliases();
 
         var day1 = h.Time.GetUtcNow().UtcDateTime;

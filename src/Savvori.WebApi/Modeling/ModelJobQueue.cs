@@ -57,9 +57,18 @@ public sealed class ModelJobQueue(SavvoriDbContext db, IOptions<ModelOptions> op
     /// Bulk enqueue. Skips subjects that already have an active job for the same input, and ones whose identical
     /// job was dead-lettered (an admin requeues those), so a scan cannot resurrect a poison job every run.
     /// </summary>
-    public async Task<int> EnqueueManyAsync(
-        ModelJobType type, IReadOnlyCollection<(Guid SubjectId, string PayloadHash)> items, CancellationToken ct = default)
+    public Task<int> EnqueueManyAsync(
+        ModelJobType type, IReadOnlyCollection<(Guid SubjectId, string PayloadHash)> items, CancellationToken ct = default) =>
+        EnqueueUpToAsync(type, items.ToList(), int.MaxValue, ct);
+
+    /// <summary>
+    /// <see cref="EnqueueManyAsync"/> that walks the items in order and stops once <paramref name="limit"/> are added,
+    /// so blocked items do not count towards the limit.
+    /// </summary>
+    public async Task<int> EnqueueUpToAsync(
+        ModelJobType type, IReadOnlyList<(Guid SubjectId, string PayloadHash)> items, int limit, CancellationToken ct = default)
     {
+        if (limit <= 0) return 0;
         var added = 0;
         var now = Now;
         foreach (var chunk in items.Chunk(500))
@@ -77,6 +86,7 @@ public sealed class ModelJobQueue(SavvoriDbContext db, IOptions<ModelOptions> op
             foreach (var (subjectId, hash) in chunk.Distinct())
             {
                 if (blocked.Contains((subjectId, hash))) continue;
+                if (added == limit) break;
                 db.ModelJobs.Add(new ModelJob
                 {
                     Id = Guid.NewGuid(), Type = type, SubjectId = subjectId, PayloadHash = hash,
@@ -86,6 +96,7 @@ public sealed class ModelJobQueue(SavvoriDbContext db, IOptions<ModelOptions> op
             }
             await db.SaveChangesAsync(ct);
             db.ChangeTracker.Clear();
+            if (added == limit) break;
         }
         return added;
     }

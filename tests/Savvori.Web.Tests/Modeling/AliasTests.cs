@@ -25,6 +25,9 @@ public sealed class AliasTests : IDisposable
         return await scope.ServiceProvider.GetRequiredService<AliasScanner>().ScanAsync(TestContext.Current.CancellationToken);
     }
 
+    private List<Guid> QueuedSubjects() =>
+        _h.Query(db => db.ModelJobs.Where(j => j.Status == ModelJobStatus.Pending).Select(j => j.SubjectId).ToList());
+
     private List<ProductSearchAlias> Aliases(Guid productId) =>
         _h.Query(db => db.ProductSearchAliases.AsNoTracking().Where(a => a.ProductId == productId).ToList());
 
@@ -166,6 +169,103 @@ public sealed class AliasTests : IDisposable
 
         Assert.Equal(5, scan.Todo);
         Assert.Equal(2, scan.Enqueued);
+    }
+
+    [Fact]
+    public async Task Scan_SkipsDeadLetteredProducts_InsteadOfStallingOnThem()
+    {
+        _h.Options.Aliases.MaxJobsPerScan = 2;
+        var ids = new List<Guid>();
+        for (var i = 0; i < 6; i++)
+        {
+            ids.Add(AddProduct($"Produto {i}"));
+            _h.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+        var now = _h.Time.GetUtcNow().UtcDateTime;
+        _h.With(db =>
+        {
+            foreach (var i in new[] { 0, 1, 4, 5 })
+                db.ModelJobs.Add(new ModelJob
+                {
+                    Id = Guid.NewGuid(), Type = ModelJobType.Translate, SubjectId = ids[i],
+                    PayloadHash = AliasInputs.Hash($"Produto {i}", null, null), Status = ModelJobStatus.DeadLetter,
+                    Attempts = 3, CreatedAt = now, UpdatedAt = now, NextAttemptAt = now
+                });
+        });
+
+        var scan = await ScanAsync();
+
+        Assert.Equal(2, scan.Enqueued);
+        Assert.Equal(new[] { ids[2], ids[3] }.Order(), QueuedSubjects().Order());
+    }
+
+    [Fact]
+    public async Task Scan_QueuesTheNewestProductsFirst()
+    {
+        _h.Options.Aliases.MaxJobsPerScan = 1;
+        var ids = new List<Guid>();
+        for (var i = 0; i < 3; i++)
+        {
+            ids.Add(AddProduct($"Produto {i}"));
+            _h.Time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Equal(1, (await ScanAsync()).Enqueued);
+
+        Assert.Equal([ids[2]], QueuedSubjects());
+    }
+
+    [Fact]
+    public async Task Scan_StopsAtTheDailyLimit_AndResetsAtMidnightUtc()
+    {
+        _h.Options.Aliases.MaxJobsPerScan = 2;
+        _h.Options.Aliases.MaxJobsPerDay = 3;
+        for (var i = 0; i < 10; i++) AddProduct($"Produto {i}");
+
+        Assert.Equal(2, (await ScanAsync()).Enqueued);
+        Assert.Equal(1, (await ScanAsync()).Enqueued);
+        Assert.Equal(0, (await ScanAsync()).Enqueued);
+
+        _h.Time.Advance(TimeSpan.FromHours(12)); // the clock starts at 12:00 UTC
+        Assert.Equal(2, (await ScanAsync()).Enqueued);
+    }
+
+    [Fact]
+    public async Task Scan_NeverQueuesARequeuedJobTwice_AndDoesNotCountItToday()
+    {
+        var dead = AddProduct("Produto Antigo");
+        var other = AddProduct("Produto Novo");
+        var died = _h.Time.GetUtcNow().UtcDateTime.AddDays(-10);
+        _h.With(db => db.ModelJobs.Add(new ModelJob
+        {
+            Id = Guid.NewGuid(), Type = ModelJobType.Translate, SubjectId = dead,
+            PayloadHash = AliasInputs.Hash("Produto Antigo", null, null), Status = ModelJobStatus.DeadLetter,
+            Attempts = 3, CreatedAt = died, UpdatedAt = died, NextAttemptAt = died
+        }));
+        using (var scope = _h.Services.CreateScope())
+            Assert.Equal(1, await scope.ServiceProvider.GetRequiredService<ModelJobQueue>().RequeueDeadLettersAsync(
+                ModelJobType.Translate, died.AddDays(1), 10, TestContext.Current.CancellationToken));
+        _h.Options.Aliases.MaxJobsPerDay = 1;
+
+        Assert.Equal(1, (await ScanAsync()).Enqueued);
+
+        Assert.Equal(new[] { dead, other }.Order(), QueuedSubjects().Order());
+    }
+
+    [Fact]
+    public async Task Scan_PutsRenamedProductsBeforeTheBacklog()
+    {
+        var renamed = AddProduct("Leite Mimosa");
+        await ScanAsync();
+        await _h.DrainAsync();
+        _h.Time.Advance(TimeSpan.FromMinutes(1));
+        for (var i = 0; i < 3; i++) AddProduct($"Produto {i}");
+        _h.With(db => db.Products.Single(p => p.Id == renamed).Name = "Leite Mimosa Magro");
+        _h.Options.Aliases.MaxJobsPerScan = 1;
+
+        Assert.Equal(1, (await ScanAsync()).Enqueued);
+
+        Assert.Equal([renamed], QueuedSubjects());
     }
 
     [Fact]
