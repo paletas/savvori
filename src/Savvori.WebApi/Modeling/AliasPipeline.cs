@@ -86,6 +86,8 @@ public sealed class AliasScanner(SavvoriDbContext db, ModelJobQueue queue, IOpti
 /// <summary>
 /// Asks the translator for generic names and keywords per language and stores one row per (product, language).
 /// The rows only widen search; they never touch matching, merging or categories. A manual row is never overwritten.
+/// A product already stored for the job's hash is not sent again: a group interrupted by a throttle or a crash
+/// resumes with only what is missing.
 /// </summary>
 public sealed class TranslateJobHandler(
     SavvoriDbContext db, IProductTranslator translator, IOptions<ModelOptions> options, TimeProvider time) : IBatchModelJobHandler
@@ -104,6 +106,10 @@ public sealed class TranslateJobHandler(
                 .Where(a => ids.Contains(a.ProductId) && a.Source == AliasInputs.ManualSource)
                 .Select(a => new { a.ProductId, a.Language }).ToListAsync(ct))
             .Select(a => (a.ProductId, a.Language)).ToHashSet();
+        var stored = (await db.ProductSearchAliases.AsNoTracking()
+                .Where(a => ids.Contains(a.ProductId) && a.Source == AliasInputs.ModelSource)
+                .Select(a => new { a.ProductId, a.Language, a.InputHash }).ToListAsync(ct))
+            .Select(a => (a.ProductId, a.Language, a.InputHash)).ToHashSet();
 
         // A job whose product vanished (e.g. retired by a merge) or whose text changed since queueing is obsolete:
         // the next scan queues a fresh job for the new text. Completing it without work is correct and idempotent.
@@ -112,7 +118,8 @@ public sealed class TranslateJobHandler(
         {
             if (!products.TryGetValue(job.SubjectId, out var p)) continue;
             if (AliasInputs.Hash(p.Name, p.Brand, p.Category) != job.PayloadHash) continue;
-            if (ProductTranslation.Languages.All(l => manual.Contains((p.Id, l)))) continue;
+            if (ProductTranslation.Languages.All(l =>
+                    manual.Contains((p.Id, l)) || stored.Contains((p.Id, l, job.PayloadHash)))) continue;
             if (work.All(w => w.Id != p.Id)) work.Add((p.Id, job.PayloadHash, new TranslateItem(p.Name, p.Brand, p.Category)));
         }
 

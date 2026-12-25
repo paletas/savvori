@@ -18,7 +18,7 @@ public sealed class FallbackPacer(IOptions<ModelOptions> options, TimeProvider t
 
     /// <summary>
     /// Takes one call slot. When refused, <paramref name="wait"/> says how long until one is free:
-    /// Routing for a full minute window, Quota (until 00:00 UTC) for a full day.
+    /// Routing for a full minute window, Quota (until 00:02 UTC, when the primary is tried again) for a full day.
     /// </summary>
     public bool TryAcquire(out TimeSpan wait, out ThrottleKind kind)
     {
@@ -33,7 +33,7 @@ public sealed class FallbackPacer(IOptions<ModelOptions> options, TimeProvider t
 
             if (_today >= aliases.FallbackMaxRequestsPerDay)
             {
-                (wait, kind) = (ModelCooldown.NextUtcMidnight(now) - now, ThrottleKind.Quota);
+                (wait, kind) = (ModelCooldown.UntilCapReset(now), ThrottleKind.Quota);
                 return false;
             }
 

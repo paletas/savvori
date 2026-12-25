@@ -158,7 +158,7 @@ public sealed class TranslatorFallbackTests
 
         Assert.False(pacer.TryAcquire(out var wait, out var kind));
         Assert.Equal(ThrottleKind.Quota, kind);
-        Assert.Equal(TimeSpan.FromHours(12), wait);
+        Assert.Equal(TimeSpan.FromHours(12) + TimeSpan.FromMinutes(2), wait);
 
         rig.Time.Advance(wait);
         Assert.True(pacer.TryAcquire(out _, out _));
@@ -217,9 +217,9 @@ public sealed class TranslatorFallbackTests
             h.Time.Advance(job.NextAttemptAt - h.Time.GetUtcNow().UtcDateTime + TimeSpan.FromSeconds(1));
         }
 
-        // Every run asks the primary, except where the capped fallback's 00:00 reset wakes the job inside the
-        // primary's cooldown (which ends at 00:02). The capped fallback itself is never called.
-        Assert.Equal(withCappedFallback ? 10 : 20, handler.Requests.Count);
+        // Every run asks the primary: a capped fallback waits until 00:02 too, so it never wakes the job inside
+        // the primary's cooldown. The capped fallback itself is never called.
+        Assert.Equal(20, handler.Requests.Count);
         Assert.DoesNotContain(handler.Requests, r => r.Body.Contains(FallbackId));
         Assert.True(h.Breaker.IsClosed);
     }

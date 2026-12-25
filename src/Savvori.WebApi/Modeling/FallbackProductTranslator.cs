@@ -3,8 +3,8 @@ using Microsoft.Extensions.Options;
 namespace Savvori.WebApi.Modeling;
 
 /// <summary>
-/// The translator with a daily-cap fallback. A cap signal from the primary model (a Quota throttle, or a long
-/// Retry-After) puts it in cooldown until the cap has reset; meanwhile the fallback model is used, paced by
+/// The translator with a daily-cap fallback. A cap signal from the primary model (a Quota throttle) puts it in
+/// cooldown until the cap has reset, a long Retry-After for that long (never past the reset); meanwhile the fallback model is used, paced by
 /// <see cref="FallbackPacer"/>. Everything it refuses is a <see cref="ModelThrottledException"/>, so the queue
 /// defers the job without spending an attempt.
 /// </summary>
@@ -12,7 +12,7 @@ public sealed class FallbackProductTranslator(
     IProductTranslator primary, IProductTranslator? fallback, ModelCooldown cooldown, FallbackPacer pacer,
     IOptions<ModelOptions> options, TimeProvider time) : IProductTranslator
 {
-    /// <summary>A throttle at least this long is treated as a cap, not as a passing rate limit.</summary>
+    /// <summary>A throttle at least this long cools the primary down, instead of being a passing rate limit.</summary>
     private static readonly TimeSpan CooldownMinRetryAfter = TimeSpan.FromMinutes(10);
 
     public async Task<IReadOnlyList<TranslateResult>> TranslateAsync(
@@ -34,7 +34,9 @@ public sealed class FallbackProductTranslator(
             catch (ModelThrottledException ex) when (ex.Kind == ThrottleKind.Quota || ex.RetryAfter >= CooldownMinRetryAfter)
             {
                 var now = time.GetUtcNow();
-                cooldown.Set(model, now + ModelCooldown.UntilCapReset(now));
+                var untilReset = ModelCooldown.UntilCapReset(now);
+                var length = ex.Kind == ThrottleKind.Quota || ex.RetryAfter > untilReset ? untilReset : ex.RetryAfter;
+                cooldown.Set(model, now + length);
                 if (fallback is null) throw;
             }
         }
