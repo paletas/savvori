@@ -136,6 +136,10 @@ builder.Services.AddQuartz(q =>
     q.AddTrigger(opts => opts.ForJob("model-alias-scan").WithIdentity("model-alias-scan-trigger")
         .WithCronSchedule(builder.Configuration.GetValue("Model:Aliases:Cron", "0 40 * * * ?")!));
 
+    q.AddJob<TranslateRequeueJob>(opts => opts.WithIdentity("model-translate-requeue"));
+    q.AddTrigger(opts => opts.ForJob("model-translate-requeue").WithIdentity("model-translate-requeue-trigger")
+        .WithCronSchedule(builder.Configuration.GetValue("Model:Requeue:Cron", "0 10 0 * * ?")!));
+
     q.AddJob<CategoryClassifierJob>(opts => opts.WithIdentity("model-category-classifier"));
     q.AddTrigger(opts => opts.ForJob("model-category-classifier").WithIdentity("model-category-classifier-trigger")
         .WithCronSchedule(builder.Configuration.GetValue("Model:Categories:Cron", "0 0 4 * * ?")!));

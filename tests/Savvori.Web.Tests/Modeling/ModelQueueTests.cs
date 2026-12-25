@@ -162,6 +162,41 @@ public sealed class ModelQueueTests : IDisposable
     }
 
     [Fact]
+    public async Task RequeueByType_TakesTheOldestDeadLettersBeforeTheCutoff_UpToTheLimit()
+    {
+        var now = _host.Time.GetUtcNow().UtcDateTime;
+        ModelJob Job(ModelJobType type, ModelJobStatus status, int daysOld) => new()
+        {
+            Id = Guid.NewGuid(), Type = type, SubjectId = Guid.NewGuid(), PayloadHash = "h", Status = status,
+            Attempts = 3, LastError = "bad", CreatedAt = now.AddDays(-daysOld), UpdatedAt = now.AddDays(-daysOld),
+            NextAttemptAt = now.AddDays(-daysOld)
+        };
+        var oldest = Job(ModelJobType.Translate, ModelJobStatus.DeadLetter, 30);
+        var older = Job(ModelJobType.Translate, ModelJobStatus.DeadLetter, 20);
+        var overLimit = Job(ModelJobType.Translate, ModelJobStatus.DeadLetter, 10);
+        var afterCutoff = Job(ModelJobType.Translate, ModelJobStatus.DeadLetter, 1);
+        var otherType = Job(ModelJobType.Embed, ModelJobStatus.DeadLetter, 40);
+        var done = Job(ModelJobType.Translate, ModelJobStatus.Done, 40);
+        await _host.WithDb(async (db, _) =>
+        {
+            db.ModelJobs.AddRange(overLimit, older, oldest, afterCutoff, otherType, done);
+            return await db.SaveChangesAsync(Ct);
+        });
+
+        var count = await _host.WithDb((_, q) => q.RequeueDeadLettersAsync(ModelJobType.Translate, now.AddDays(-5), 2, Ct));
+
+        Assert.Equal(2, count);
+        var requeued = (await Jobs()).Where(j => j.Status == ModelJobStatus.Pending).ToList();
+        Assert.Equal(new[] { oldest.Id, older.Id }.Order(), requeued.Select(j => j.Id).Order());
+        Assert.All(requeued, j =>
+        {
+            Assert.Equal(0, j.Attempts);
+            Assert.Null(j.LastError);
+            Assert.Equal(now, j.NextAttemptAt);
+        });
+    }
+
+    [Fact]
     public async Task JobNotYetDue_IsNotClaimed()
     {
         var job = await _host.WithDb((_, q) => q.EnqueueAsync(ModelJobType.Embed, Guid.NewGuid(), "h", Ct));

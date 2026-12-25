@@ -201,6 +201,31 @@ public sealed class ModelJobQueue(SavvoriDbContext db, IOptions<ModelOptions> op
         return dead.Count;
     }
 
+    /// <summary>
+    /// Requeues up to <paramref name="limit"/> dead letters of one type that died before
+    /// <paramref name="deadBefore"/>, oldest first.
+    /// </summary>
+    public async Task<int> RequeueDeadLettersAsync(
+        ModelJobType type, DateTime deadBefore, int limit, CancellationToken ct = default)
+    {
+        var now = Now;
+        var dead = await db.ModelJobs
+            .Where(j => j.Status == ModelJobStatus.DeadLetter && j.Type == type && j.UpdatedAt < deadBefore)
+            .OrderBy(j => j.UpdatedAt).ThenBy(j => j.Id)
+            .Take(limit)
+            .ToListAsync(ct);
+        foreach (var job in dead)
+        {
+            job.Status = ModelJobStatus.Pending;
+            job.Attempts = 0;
+            job.NextAttemptAt = now;
+            job.UpdatedAt = now;
+            job.LastError = null;
+        }
+        await db.SaveChangesAsync(ct);
+        return dead.Count;
+    }
+
     /// <summary>Exponential backoff (base * 2^(attempt-1), capped) with jitter in [50%, 100%] of that delay.</summary>
     public static TimeSpan ComputeBackoff(int attempt, ModelOptions.QueueOptions q, double jitter01)
     {
