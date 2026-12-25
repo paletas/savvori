@@ -60,6 +60,9 @@ public sealed class ModelTelemetry : IDisposable
     /// <summary>Job sets deferred by a 429 in the queue drain. Tags: backend, kind (quota|routing|proxy).</summary>
     public readonly Counter<long> Deferred;
 
+    /// <summary>Daily translate requeue: jobs requeued, or 1 per skipped or empty run. Tag: outcome.</summary>
+    public readonly Counter<long> Requeue;
+
     // ---- Histograms ---------------------------------------------------------------------------------
 
     /// <summary>Wall-clock duration of one model pipeline run. Tag: job.name.</summary>
@@ -126,11 +129,15 @@ public sealed class ModelTelemetry : IDisposable
 
         Throttled = _meter.CreateCounter<long>(
             "savvori.model.throttled", "calls",
-            "Model HTTP attempts answered with a 429.");
+            "Model HTTP attempts answered with a 429 or a daily-cap 400.");
 
         Deferred = _meter.CreateCounter<long>(
             "savvori.model.deferred", "jobs",
             "Job sets deferred by a 429 in the queue drain.");
+
+        Requeue = _meter.CreateCounter<long>(
+            "savvori.model.requeue", "jobs",
+            "Translate dead letters requeued by the daily job; skipped and empty runs count 1.");
 
         _meter.CreateObservableGauge<int>("savvori.model.queue.depth", () =>
         [

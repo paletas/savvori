@@ -32,6 +32,7 @@ public sealed class ModelOptions
     public MatchingOptions Matching { get; set; } = new();
     public CategoryOptions Categories { get; set; } = new();
     public AliasOptions Aliases { get; set; } = new();
+    public RequeueOptions Requeue { get; set; } = new();
 
     public sealed class BreakerOptions
     {
@@ -66,6 +67,25 @@ public sealed class ModelOptions
         public int ProductsPerRequest { get; set; } = 8;
         /// <summary>Cap on jobs queued per scan, so the first run over a big catalogue cannot flood the model.</summary>
         public int MaxJobsPerScan { get; set; } = 2000;
+        /// <summary>max_tokens of a request to the primary translator model.</summary>
+        public int MaxTokens { get; set; } = 2048;
+        /// <summary>Gateway model id used while the primary is in cap cooldown; empty = none (jobs wait for the reset).</summary>
+        public string FallbackModel { get; set; } = "";
+        public int FallbackMaxTokens { get; set; } = 1500;
+        public int FallbackMaxRequestsPerMinute { get; set; } = 1;
+        public int FallbackMaxRequestsPerDay { get; set; } = 15;
+    }
+
+    public sealed class RequeueOptions
+    {
+        /// <summary>Old Translate dead letters requeued per day; 0 = off.</summary>
+        public int TranslateDailyLimit { get; set; }
+        /// <summary>Only jobs that died before this (UTC) are requeued; unset = off.</summary>
+        public DateTime? DeadBefore { get; set; }
+        /// <summary>Quartz cron for the requeue.</summary>
+        public string Cron { get; set; } = "0 10 0 * * ?";
+        /// <summary>With more Translate dead letters than this in the last 24 hours, the day is skipped.</summary>
+        public int MaxRecentDeadLetters { get; set; } = 5;
     }
 
     public sealed class CategoryOptions

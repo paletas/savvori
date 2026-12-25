@@ -59,14 +59,31 @@ public static class ModelServiceCollectionExtensions
                 sp.GetRequiredService<IModelCallRecorder>()),
             sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway)));
 
-        services.AddSingleton<IProductTranslator>(sp => new BreakerProductTranslator(
-            new GatewayProductTranslator(
+        services.AddSingleton<ModelCooldown>();
+        services.AddSingleton<FallbackPacer>();
+        services.AddSingleton<IProductTranslator>(sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<ModelOptions>>();
+            var aliases = options.Value.Aliases;
+            GatewayProductTranslator Translator(string? model = null, int? maxTokens = null) => new(
                 sp.GetRequiredService<IHttpClientFactory>().CreateClient(GatewayHttpClientName),
-                sp.GetRequiredService<IOptions<ModelOptions>>(),
+                options,
                 sp.GetRequiredService<GatewayThrottle>(),
                 sp.GetRequiredService<TimeProvider>(),
-                sp.GetRequiredService<IModelCallRecorder>()),
-            sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway)));
+                sp.GetRequiredService<IModelCallRecorder>(),
+                model, maxTokens);
+            return new BreakerProductTranslator(
+                new FallbackProductTranslator(
+                    Translator(),
+                    string.IsNullOrWhiteSpace(aliases.FallbackModel)
+                        ? null : Translator(aliases.FallbackModel, aliases.FallbackMaxTokens),
+                    sp.GetRequiredService<ModelCooldown>(),
+                    sp.GetRequiredService<FallbackPacer>(),
+                    options,
+                    sp.GetRequiredService<TimeProvider>(),
+                    sp.GetRequiredService<ILogger<FallbackProductTranslator>>()),
+                sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway));
+        });
 
         services.AddSingleton<ThrottleTracker>();
         services.AddSingleton<IModelProbe>(sp => new EmbeddingPingProbe(sp.GetRequiredService<IEmbeddingClient>()));

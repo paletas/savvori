@@ -14,6 +14,8 @@ public static class ModelHttp
     /// transport errors, timeouts, 5xx and 404 to <see cref="ModelUnavailableException"/>; a 429 to
     /// <see cref="ModelThrottledException"/> (a proxy-limiter 429 is first retried in place after sleeping
     /// Retry-After); a gateway 429 that is not time-bound and other 4xx to <see cref="ModelResponseException"/>.
+    /// One 400 is a throttle too: the gateway's <c>provider_rejected_request</c> that names its neuron budget (the
+    /// call is too large for what is left of Cloudflare's daily cap) is a Quota throttle until the cap resets.
     /// Cancellation by the caller is rethrown untouched. <paramref name="makeRequest"/> is called once per send,
     /// because a request message cannot be reused. <paramref name="throttle"/> is null for OpenRouter (no limiter,
     /// no in-place retry). Records one ModelCalls row per HTTP attempt when given a recorder (and a call context);
@@ -73,6 +75,12 @@ public static class ModelHttp
                 var body = await ReadBodyAsync(response, ct);
                 (code, retryAtMs) = ParseErrorBody(body);
             }
+            var nearCap = false;
+            if (status == HttpStatusCode.BadRequest)
+            {
+                var body = await ReadBodyAsync(response, ct);
+                nearCap = IsNeuronBudgetRejection(body);
+            }
             else if ((int)status >= 500)
             {
                 var body = await ReadBodyAsync(response, ct);
@@ -118,6 +126,13 @@ public static class ModelHttp
                 }
 
                 throw new ModelResponseException($"Gateway rejected the request: 429 {code}.");
+            }
+
+            if (nearCap)
+            {
+                await Record(ModelCallStatus.Throttled, 400, attemptElapsed);
+                throw new ModelThrottledException(ModelCooldown.UntilCapReset(time.GetUtcNow()), ThrottleKind.Quota,
+                    "Cloudflare neuron budget near the daily cap (400).");
             }
 
             var unavailable = (int)status >= 500 || status == HttpStatusCode.NotFound;
@@ -239,6 +254,16 @@ public static class ModelHttp
             return (string.IsNullOrEmpty(code) ? null : code, retryAt);
         }
         catch (JsonException) { return (null, null); }
+    }
+
+    /// <summary><c>{"error":{"code":"provider_rejected_request","message":"... neuron budget ..."}}</c>.</summary>
+    private static bool IsNeuronBudgetRejection(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body) || ParseErrorBody(body).Code != "provider_rejected_request") return false;
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("error").TryGetProperty("message", out var m) &&
+               m.ValueKind == JsonValueKind.String &&
+               m.GetString()!.Contains("neuron budget", StringComparison.OrdinalIgnoreCase);
     }
 
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
