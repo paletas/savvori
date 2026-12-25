@@ -38,13 +38,14 @@ public static class AliasInputs
 }
 
 /// <summary>Works out which products need search aliases and queues idempotent jobs for them. No model calls.</summary>
-public sealed class AliasScanner(SavvoriDbContext db, ModelJobQueue queue, IOptions<ModelOptions> options)
+public sealed class AliasScanner(SavvoriDbContext db, ModelJobQueue queue, IOptions<ModelOptions> options, TimeProvider time)
 {
     public sealed record Needs(int Products, List<(Guid Id, string Hash)> Todo);
 
     /// <summary>
     /// A product needs aliases when it has no model-made row for its current input hash (never done, or its
     /// name, brand or category changed, or the prompt version moved on). Only products with an active listing count.
+    /// Renamed products come first, then the newest, so neither waits behind the backlog.
     /// </summary>
     public async Task<Needs> FindNeedsAsync(CancellationToken ct = default)
     {
@@ -52,6 +53,12 @@ public sealed class AliasScanner(SavvoriDbContext db, ModelJobQueue queue, IOpti
             .Where(p => p.StoreProducts.Any(sp => sp.IsActive))
             .Select(p => new { p.Id, p.Name, p.Brand, Category = p.ProductCategory == null ? null : p.ProductCategory.Name })
             .ToListAsync(ct);
+        var newest = (await db.StoreProducts.AsNoTracking()
+                .Where(sp => sp.IsActive && sp.CanonicalProductId != null)
+                .Select(sp => new { Id = sp.CanonicalProductId!.Value, sp.FirstSeen })
+                .ToListAsync(ct))
+            .GroupBy(sp => sp.Id)
+            .ToDictionary(g => g.Key, g => g.Max(sp => sp.FirstSeen));
         var done = (await db.ProductSearchAliases.AsNoTracking()
                 .Where(a => a.InputHash != null)
                 .Select(a => new { a.ProductId, a.InputHash })
@@ -64,21 +71,31 @@ public sealed class AliasScanner(SavvoriDbContext db, ModelJobQueue queue, IOpti
                 .GroupBy(a => a.ProductId).Select(g => new { g.Key, N = g.Count() }).ToListAsync(ct))
             .Where(g => g.N >= ProductTranslation.Languages.Length).Select(g => g.Key).ToHashSet();
 
-        var todo = new List<(Guid, string)>();
+        var aliased = done.Select(d => d.Item1).ToHashSet();
+        var todo = new List<(Guid Id, string Hash)>();
         foreach (var p in products)
         {
             if (fullyManual.Contains(p.Id)) continue;
             var hash = AliasInputs.Hash(p.Name, p.Brand, p.Category);
             if (!done.Contains((p.Id, hash))) todo.Add((p.Id, hash));
         }
-        return new Needs(products.Count, todo);
+        var ordered = todo
+            .OrderByDescending(t => aliased.Contains(t.Id))
+            .ThenByDescending(t => newest.GetValueOrDefault(t.Id))
+            .ThenBy(t => t.Id)
+            .ToList();
+        return new Needs(products.Count, ordered);
     }
 
     public async Task<(int Products, int Todo, int Enqueued)> ScanAsync(CancellationToken ct = default)
     {
         var needs = await FindNeedsAsync(ct);
-        var batch = needs.Todo.Take(Math.Max(1, options.Value.Aliases.MaxJobsPerScan)).ToList();
-        var enqueued = await queue.EnqueueManyAsync(ModelJobType.Translate, batch, ct);
+        // A requeued job keeps its old CreatedAt, so it does not count towards today.
+        var dayStart = time.GetUtcNow().UtcDateTime.Date;
+        var today = await db.ModelJobs.CountAsync(j => j.Type == ModelJobType.Translate && j.CreatedAt >= dayStart, ct);
+        var aliases = options.Value.Aliases;
+        var room = Math.Min(Math.Max(1, aliases.MaxJobsPerScan), aliases.MaxJobsPerDay - today);
+        var enqueued = room > 0 ? await queue.EnqueueUpToAsync(ModelJobType.Translate, needs.Todo, room, ct) : 0;
         return (needs.Products, needs.Todo.Count, enqueued);
     }
 }

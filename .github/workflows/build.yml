@@ -97,6 +97,12 @@ jobs:
         run: |
           docker build -f Dockerfile.webapi -t savvori-api:smoke .
           docker build -f Dockerfile.webapp -t savvori-web:smoke .
+      - name: Image version matches Directory.Build.props
+        run: |
+          v=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props)
+          test -n "$v"
+          docker run --rm --entrypoint cat savvori-api:smoke /app/Savvori.WebApi.deps.json | grep -F "\"Savvori.WebApi/$v\""
+          docker run --rm --entrypoint cat savvori-web:smoke /app/Savvori.WebApp.deps.json | grep -F "\"Savvori.WebApp/$v\""
       - name: Start both and probe
         run: |
           docker network create smoke

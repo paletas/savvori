@@ -377,7 +377,7 @@ pursued (diminishing returns, as with the category judge); the next lever would 
 **Measured on beta (2026-09-23).** After the first scan, 96 products were done within 2 minutes with 0 failures, 0
 dead letters, 0 empty results and every job succeeding on the first attempt: about 95 products per minute (roughly
 5,700 per hour) on the PC's GPU. The initial cap of 500 jobs per scan would have taken about 35 hours to cover the
-17k-product catalogue, so `MaxJobsPerScan` now defaults to 2000 (about 20 minutes of model time per hourly scan,
+17k-product catalogue, so `MaxJobsPerScan` now defaults to 2000 (50 since 1.2.1, with a daily limit; see TECHNICAL_ARCHITECTURE.md, Daily cap fallback) (about 20 minutes of model time per hourly scan,
 whole catalogue in about 9 scans). End to end on beta: alias-only searches work ("lentils" finds "Lentilhas Verdes",
 "vinegar" finds "Vinagre ..."), and a save/reset on the product page round-trips through the API.
 

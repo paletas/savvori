@@ -65,8 +65,10 @@ public sealed class ModelOptions
         public string Cron { get; set; } = "0 40 * * * ?";
         /// <summary>Products per translator request.</summary>
         public int ProductsPerRequest { get; set; } = 8;
-        /// <summary>Cap on jobs queued per scan, so the first run over a big catalogue cannot flood the model.</summary>
-        public int MaxJobsPerScan { get; set; } = 2000;
+        /// <summary>Cap on jobs queued per scan, so one run over a big catalogue cannot flood the model.</summary>
+        public int MaxJobsPerScan { get; set; } = 50;
+        /// <summary>Cap on translate jobs the scan queues per UTC day (requeued jobs not counted), so a released backlog cannot use up the daily Cloudflare cap.</summary>
+        public int MaxJobsPerDay { get; set; } = 200;
         /// <summary>max_tokens of a request to the primary translator model.</summary>
         public int MaxTokens { get; set; } = 2048;
         /// <summary>Gateway model id used while the primary is in cap cooldown; empty = none (jobs wait for the reset).</summary>
