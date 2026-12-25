@@ -126,7 +126,7 @@ public sealed class ModelTelemetry : IDisposable
 
         Throttled = _meter.CreateCounter<long>(
             "savvori.model.throttled", "calls",
-            "Model HTTP attempts answered with a 429.");
+            "Model HTTP attempts answered with a 429 or a daily-cap 400.");
 
         Deferred = _meter.CreateCounter<long>(
             "savvori.model.deferred", "jobs",

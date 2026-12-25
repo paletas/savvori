@@ -66,6 +66,13 @@ public sealed class ModelOptions
         public int ProductsPerRequest { get; set; } = 8;
         /// <summary>Cap on jobs queued per scan, so the first run over a big catalogue cannot flood the model.</summary>
         public int MaxJobsPerScan { get; set; } = 2000;
+        /// <summary>max_tokens of a request to the primary translator model.</summary>
+        public int MaxTokens { get; set; } = 2048;
+        /// <summary>Gateway model id used while the primary is in cap cooldown; empty = none (jobs wait for the reset).</summary>
+        public string FallbackModel { get; set; } = "";
+        public int FallbackMaxTokens { get; set; } = 1500;
+        public int FallbackMaxRequestsPerMinute { get; set; } = 1;
+        public int FallbackMaxRequestsPerDay { get; set; } = 15;
     }
 
     public sealed class CategoryOptions

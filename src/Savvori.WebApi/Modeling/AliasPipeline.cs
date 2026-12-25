@@ -134,7 +134,6 @@ public sealed class TranslateJobHandler(
         var existing = await db.ProductSearchAliases.Where(a => chunkIds.Contains(a.ProductId))
             .ToDictionaryAsync(a => (a.ProductId, a.Language), ct);
         var now = time.GetUtcNow().UtcDateTime;
-        var model = options.Value.TranslatorModel;
 
         for (var i = 0; i < chunk.Length; i++)
         {
@@ -151,7 +150,7 @@ public sealed class TranslateJobHandler(
                 row.Keywords = string.Join(", ", keywords);
                 row.SearchText = ProductNormalizer.Normalize(string.Join(' ', keywords));
                 row.Source = AliasInputs.ModelSource;
-                row.ModelName = model;
+                row.ModelName = results[i].Model ?? options.Value.TranslatorModel;
                 row.InputHash = chunk[i].Hash;
                 row.CreatedAt = now;
             }

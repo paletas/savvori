@@ -75,6 +75,37 @@ public sealed class ModelHttpTests
     private static Func<HttpResponseMessage> Proxy429(int? retryAfterSeconds = null) =>
         Error((HttpStatusCode)429, retryAfterSeconds: retryAfterSeconds);
 
+    private static Func<HttpResponseMessage> BadRequest(string code, string message) => () => StubHttpHandler.Json(
+        System.Text.Json.JsonSerializer.Serialize(new { error = new { type = "invalid_request_error", code, message } }),
+        HttpStatusCode.BadRequest);
+
+    // The gateway's wording when a call is too large for what is left of Cloudflare's daily cap.
+    private const string NearCapMessage =
+        "All routed providers rejected the request as invalid. Last error: Cloudflare neuron budget: this call may " +
+        "use up to 119 neurons and 103 are left under today's cap. Lower max_tokens or the prompt size to use Cloudflare for it.";
+
+    [Fact]
+    public async Task NearCap400_IsAQuotaThrottle_UntilTwoMinutesPastMidnightUtc()
+    {
+        var h = new Harness().Enqueue(BadRequest("provider_rejected_request", NearCapMessage));
+
+        var ex = await Assert.ThrowsAsync<ModelThrottledException>(() => h.Send());
+
+        Assert.Equal(ThrottleKind.Quota, ex.Kind);
+        Assert.Equal(new DateTimeOffset(2026, 1, 2, 0, 2, 0, TimeSpan.Zero), h.Time.GetUtcNow() + ex.RetryAfter);
+        Assert.Single(h.Handler.Requests);
+    }
+
+    [Theory]
+    [InlineData("context_length_exceeded", NearCapMessage)]
+    [InlineData("provider_rejected_request", "All routed providers rejected the request as invalid.")]
+    public async Task Other400s_AreStillResponseErrors(string code, string message)
+    {
+        var h = new Harness().Enqueue(BadRequest(code, message));
+
+        await Assert.ThrowsAsync<ModelResponseException>(() => h.Send());
+    }
+
     [Fact]
     public async Task Window_FourthCallWaitsForWindowEnd()
     {

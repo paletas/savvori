@@ -82,7 +82,11 @@ public interface ICategoryJudge
 public sealed record TranslateItem(string Name, string? Brand, string? Category);
 
 /// <summary>Generic names/keywords per language (pt, en, es, fr) for one product; a language may be empty.</summary>
-public sealed record TranslateResult(IReadOnlyDictionary<string, IReadOnlyList<string>> Keywords);
+public sealed record TranslateResult(IReadOnlyDictionary<string, IReadOnlyList<string>> Keywords)
+{
+    /// <summary>Model that answered; null when the translator does not say.</summary>
+    public string? Model { get; init; }
+}
 
 public interface IProductTranslator
 {

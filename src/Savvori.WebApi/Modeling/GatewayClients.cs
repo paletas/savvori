@@ -184,7 +184,7 @@ public sealed class GatewayCategoryJudge(
 /// </summary>
 public sealed class GatewayProductTranslator(
     HttpClient http, IOptions<ModelOptions> options, GatewayThrottle throttle, TimeProvider time,
-    IModelCallRecorder? recorder = null) : IProductTranslator
+    IModelCallRecorder? recorder = null, string? model = null, int? maxTokens = null) : IProductTranslator
 {
     private readonly IModelCallRecorder _recorder = recorder ?? NullModelCallRecorder.Instance;
 
@@ -195,13 +195,14 @@ public sealed class GatewayProductTranslator(
         var prompt = string.Join("\n", items.Select((it, i) =>
             $"{i}: {it.Name} | Brand: {it.Brand ?? "(none)"} | Store category: {it.Category ?? "(none)"}"));
 
-        var call = new ModelCallContext(ModelBackend.Gateway, "translate", options.Value.TranslatorModel, items.Count);
+        var modelId = model ?? options.Value.TranslatorModel;
+        var call = new ModelCallContext(ModelBackend.Gateway, "translate", modelId, items.Count);
         var (response, elapsed) = await ModelHttp.SendTimedAsync(http, () => new HttpRequestMessage(HttpMethod.Post, "chat/completions")
         {
             Content = JsonContent.Create(new
             {
-                model = options.Value.TranslatorModel,
-                max_tokens = 2048,
+                model = modelId,
+                max_tokens = maxTokens ?? options.Value.Aliases.MaxTokens,
                 temperature = 0,
                 response_format = new
                 {
@@ -216,7 +217,8 @@ public sealed class GatewayProductTranslator(
             })
         }, throttle, time, ct, call, _recorder);
         var body = await ModelHttp.ReadAsync<ChatResponse>(response, call, _recorder, elapsed, r => ChatUsage.ToUsage(r.Usage), ct);
-        return ProductTranslation.Parse(body.Choices?.FirstOrDefault()?.Message?.Content, items.Count);
+        return ProductTranslation.Parse(body.Choices?.FirstOrDefault()?.Message?.Content, items.Count)
+            .Select(r => r with { Model = modelId }).ToList();
     }
 
     private sealed record ChatResponse(

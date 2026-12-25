@@ -45,7 +45,8 @@ public sealed class PipelineHost : IDisposable
     public Guid ChainB { get; } = Guid.NewGuid();
     public Guid ChainC { get; } = Guid.NewGuid();
 
-    public PipelineHost()
+    /// <param name="translator">Replaces the fake translator, still behind the breaker.</param>
+    public PipelineHost(Func<IServiceProvider, IProductTranslator>? translator = null)
     {
         Faults = new FaultPlan(Time);
         JudgeFaults = new FaultPlan(Time);
@@ -70,7 +71,7 @@ public sealed class PipelineHost : IDisposable
         s.AddSingleton<ICategoryJudge>(sp => new BreakerCategoryJudge(
             new FlakyCategoryJudge(CategoryJudge, sp.GetRequiredService<FaultPlan>()), sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway)));
         s.AddSingleton<IProductTranslator>(sp => new BreakerProductTranslator(
-            new FlakyProductTranslator(Translator, sp.GetRequiredService<FaultPlan>()), sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway)));
+            translator?.Invoke(sp) ?? new FlakyProductTranslator(Translator, sp.GetRequiredService<FaultPlan>()), sp.GetRequiredService<ModelBreakers>().For(ModelBackend.Gateway)));
         s.AddDbContext<SavvoriDbContext>(o => o.UseInMemoryDatabase(dbName));
         s.AddScoped<AliasScanner>();
         s.AddScoped<IModelJobHandler, TranslateJobHandler>();
